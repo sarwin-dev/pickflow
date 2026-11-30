@@ -380,7 +380,7 @@ def demo():
 def demo_clear_all():
     db.session.execute(db.text("""
         TRUNCATE TABLE pick_items, order_items, work_orders,
-                       shopping_list, losses, inventory,
+                       shopping_list, losses, inventory, login_log,
                        part_templates, parts, cabinet_types,
                        colors, warehouse_config
         RESTART IDENTITY CASCADE
