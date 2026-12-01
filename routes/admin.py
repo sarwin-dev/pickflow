@@ -299,33 +299,28 @@ def create_part():
     colors = Color.query.order_by(Color.name).all()
     return render_template('admin/create_part.html', error=error, config=config, colors=colors)
 
-@admin_bp.route('/parts/edit/<int:part_id>', methods=['POST'])
+@admin_bp.route('/parts/edit/<int:part_id>', methods=['GET', 'POST'])
 @admin_required
 def edit_part_master(part_id):
-    part = Part.query.get(part_id)
-    if part:
-        aisle = request.form.get('active_aisle') or None
-        bay = request.form.get('active_bay') or None
-        shelf = request.form.get('active_shelf') or None
-        location = request.form.get('active_location') or None
-        conflict = Part.query.filter(
-            Part.id != part_id,
-            Part.active_aisle == aisle,
-            Part.active_bay == bay,
-            Part.active_shelf == shelf,
-            Part.active_location == location
-        ).first() if aisle and bay and shelf else None
-        if conflict:
-            from flask import flash
-            flash(f'Location already used by "{conflict.name}"', 'error')
+    part = Part.query.get_or_404(part_id)
+    colors = Color.query.order_by(Color.name).all()
+    selected_color = max((c.name for c in colors if part.name.endswith(c.name)), key=len, default='')
+    base_name = part.name[:-len(selected_color)].strip() if selected_color else part.name
+    error = None
+    if request.method == 'POST':
+        raw = request.form['name'].strip()
+        base_name = ' '.join(re.sub(r'([a-zA-Z])(\d)', r'\1 \2', raw).split()).title()
+        selected_color = request.form.get('color', '').strip()
+        name = f'{base_name} {selected_color}'.strip() if selected_color else base_name
+        existing = Part.query.filter(Part.id != part_id, Part.name.ilike(name)).first()
+        if existing:
+            error = f'A part named "{name}" already exists'
+        else:
+            part.name = name
+            db.session.commit()
             return redirect(url_for('admin.parts'))
-        part.name = ' '.join(re.sub(r'([a-zA-Z])(\d)', r'\1 \2', request.form['name'].strip()).split()).title()
-        part.active_aisle = aisle
-        part.active_bay = bay
-        part.active_shelf = shelf
-        part.active_location = location
-        db.session.commit()
-    return redirect(url_for('admin.parts'))
+    return render_template('admin/create_part.html', error=error, colors=colors,
+                           part=part, base_name=base_name, selected_color=selected_color)
 
 @admin_bp.route('/parts/delete/<int:part_id>')
 @admin_required
