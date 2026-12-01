@@ -146,7 +146,7 @@ def cabinet_parts(cabinet_id):
     if request.method == 'POST':
         selected_ids = request.form.getlist('part_ids')
         for part_id in selected_ids:
-            existing = PartTemplate.query.filter_by(cabinet_type_id=cabinet_id, part_id=part_id).first()
+            existing = PartTemplate.query.filter_by(cabinet_type_id=cabinet_id, part_id=int(part_id)).first()
             if not existing:
                 quantity = request.form.get(f'quantity_{part_id}', 1)
                 cart = request.form.get(f'cart_{part_id}', 1)
