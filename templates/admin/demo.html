@@ -127,6 +127,8 @@ function clearAll() {
         .then(r => r.json())
         .then(data => {
             btn.textContent = 'Done';
+            btn.disabled = false;
+            btn.onclick = function() { window.location.href = '/'; };
             msg.style.display = 'block';
             msg.style.color = '#16a34a';
             msg.textContent = 'All data cleared. App is now empty.';
