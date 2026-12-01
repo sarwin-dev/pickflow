@@ -38,8 +38,6 @@
                 <td>{{ part.active_location or '—' }}</td>
                 <td style="font-size:12px; color:#666;">{{ part.templates|length }} cabinet(s)</td>
                 <td style="display:flex; gap:6px;">
-                    <button class="btn-secondary" style="font-size:12px; padding:4px 10px; color:#4f46e5; border-color:#c7d2fe;"
-                        onclick="selectForSwap({{ part.id }}, '{{ part.name }}', '{{ part.active_aisle }}', '{{ part.active_bay }}', '{{ part.active_shelf }}', '{{ part.active_location }}')">Swap</button>
                     <button class="btn-secondary" style="font-size:12px; padding:4px 10px;"
                         onclick="toggleEdit({{ part.id }})">Edit</button>
                     <a href="/admin/parts/delete/{{ part.id }}" class="btn-delete"
