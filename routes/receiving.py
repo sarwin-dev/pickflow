@@ -5,146 +5,165 @@ from extensions import db
 from models import Inventory, WarehouseConfig, Part, ReceivingLog
 from datetime import datetime
 from routes.inventory import build_part_item
-from sqlalchemy import cast, Integer, or_
+from sqlalchemy import case, cast, func, Integer
+from utils import parse_positive_int
 from routes.auth import warehouse_supervisor_required
 
 receiving_bp = Blueprint('receiving', __name__, url_prefix='/receiving')
 
+def receiving_context(form=None):
+    """Contexto unico de la pagina de Receiving (lo usan index() y receive())."""
+    return dict(
+        config=WarehouseConfig.query.first(),
+        parts=Part.query.order_by(Part.name).all(),
+        pending=session.get('pending_receive'),
+        records=ReceivingLog.query.order_by(ReceivingLog.received_at.asc()).limit(50).all(),
+        form=form or {},
+    )
+
+
+def _int_col(column):
+    # texto -> entero en SQL ('02' y '2' son iguales); si no es numerico ('L01', '', NULL) da NULL
+    return case((column.op('~')(r'^\s*\d+\s*$'), cast(func.trim(column), Integer)), else_=None)
+
+
+def find_occupied_location(aisle, bay, shelf, location, exclude_part_id=None):
+    """Registro con cajas (quantity > 0) en esa ubicacion, de cualquier parte salvo exclude_part_id."""
+    query = Inventory.query.filter(
+        _int_col(Inventory.aisle) == aisle,
+        _int_col(Inventory.bay) == bay,
+        _int_col(Inventory.shelf) == shelf,
+        _int_col(Inventory.location) == location,
+        Inventory.quantity > 0,
+    )
+    if exclude_part_id is not None:
+        query = query.filter(Inventory.part_id != exclude_part_id)
+    return query.first()
+
+
 @receiving_bp.route('/')
 @warehouse_supervisor_required
 def index():
-    config = WarehouseConfig.query.first()
-    if not config:
+    ctx = receiving_context()
+    if not ctx['config']:
         flash('Warehouse is not configured yet. Load demo data or set up the warehouse first.', 'error')
         return redirect(url_for('dashboard'))
-    parts = Part.query.order_by(Part.name).all()
-    pending = session.get('pending_receive')
-    records = ReceivingLog.query.order_by(ReceivingLog.received_at.asc()).limit(50).all()
-    return render_template('receiving/index.html',
-                           config=config,
-                           parts=parts,
-                           pending=pending,
-                           records=records)
+    return render_template('receiving/index.html', **ctx)
 
 @receiving_bp.route('/receive', methods=['POST'])
 @warehouse_supervisor_required
 def receive():
-    # Requiere part_id (seleccionado del autocomplete — no acepta part_name)
-    part_id = request.form.get('part_id')
-
-    if not part_id:
-        flash('Part not found. Please go to Admin → Parts to register it first.', 'error')
-        return redirect(url_for('receiving.index'))
-
     config = WarehouseConfig.query.first()
-    quantity = int(request.form['quantity'])
+    if not config:
+        flash('Warehouse is not configured yet. Load demo data or set up the warehouse first.', 'error')
+        return redirect(url_for('dashboard'))
+
+    def fail(message):
+        # muestra el error y vuelve a pintar el formulario con lo que se lleno (sin redirect)
+        flash(message, 'error')
+        return render_template('receiving/index.html', **receiving_context(request.form))
+
+    # Requiere part_id (seleccionado del autocomplete — no acepta part_name)
+    part_id = parse_positive_int(request.form.get('part_id'))
+    part = Part.query.get(part_id) if part_id else None
+    if not part:
+        return fail('Part not found. Please go to Admin → Parts to register it first.')
+
+    quantity = parse_positive_int(request.form.get('quantity'))
+    if quantity is None:
+        return fail('Quantity must be a whole number of 1 or more (for example 12).')
+
     receiving_type = request.form.get('receiving_type', 'overflow')
-    location = request.form.get('location') or None
 
     if receiving_type == 'direct':
-        # busca la parte maestra para obtener su ubicacion activa
-        part = Part.query.get(part_id)
+        # la ubicacion sale de la ubicacion activa de la parte maestra
+        aisle = parse_positive_int(part.active_aisle)
+        bay = parse_positive_int(part.active_bay)
+        shelf = parse_positive_int(part.active_shelf)
+        location = parse_positive_int(part.active_location)
+        if None in (aisle, bay, shelf, location):
+            return fail(
+                f'"{part.name}" has no valid active location. '
+                f'Set it in Admin > Parts before receiving directly to active.'
+            )
+    else:
+        # overflow normal - pide ubicacion nueva
+        aisle = parse_positive_int(request.form.get('aisle'))
+        if aisle is None:
+            return fail('Aisle must be a whole number of 1 or more (for example 2).')
+        bay = parse_positive_int(request.form.get('bay'))
+        if bay is None:
+            return fail('Bay must be a whole number of 1 or more (for example 3).')
+        shelf = parse_positive_int(request.form.get('shelf'))
+        if shelf is None:
+            return fail('Shelf must be a whole number of 1 or more (for example 5).')
+        location = parse_positive_int(request.form.get('location'))
+        if location is None:
+            return fail('Location is required and must be a whole number of 1 or more. '
+                        'Please select a location from the grid.')
+
+        # valida que el shelf este en el rango de overflow
+        if shelf <= config.active_shelves:
+            return fail(
+                f'Shelf {shelf} is an active (pick) shelf. '
+                f'Overflow boxes must go to shelves {config.active_shelves + 1}–{config.total_shelves}. '
+                f'Use "Direct to Active" if this box goes straight to the pick shelf.'
+            )
+        if shelf > config.total_shelves:
+            return fail(
+                f'Shelf {shelf} does not exist. This warehouse has {config.total_shelves} shelves total '
+                f'({config.active_shelves} active, {config.total_shelves - config.active_shelves} overflow).'
+            )
+
+    # una ubicacion solo admite UNA caja: rechaza si otra parte ya la ocupa
+    # (en direct se excluye la misma parte, porque ahi se suma al registro existente)
+    conflict = find_occupied_location(
+        aisle, bay, shelf, location,
+        exclude_part_id=part.id if receiving_type == 'direct' else None
+    )
+    if conflict:
+        return fail(
+            f'Location A{aisle:02d} B{bay:02d} S{shelf} L{location:02d} is already in use by '
+            f'"{conflict.part.name}" ({conflict.quantity} units). Please choose a different location.'
+        )
+
+    # se guarda siempre como str(int): '2', nunca '02'
+    s_aisle, s_bay, s_shelf, s_location = str(aisle), str(bay), str(shelf), str(location)
+
+    if receiving_type == 'direct':
         # busca si ya hay un registro activo para esta parte
-        existing = Inventory.query.filter_by(
-            part_id=part_id,
-            is_active=True
-        ).first()
+        existing = Inventory.query.filter_by(part_id=part.id, is_active=True).first()
         if existing:
             # suma la cantidad al registro activo existente
             existing.quantity += quantity
             existing.updated_at = datetime.now()
             existing.received_at = datetime.now()
         else:
-            # crea nuevo registro activo con ubicacion de la parte maestra
-            new_record = Inventory(
-                part_id=part_id,
-                aisle=part.active_aisle,
-                bay=part.active_bay,
-                shelf=part.active_shelf,
-                location=part.active_location,
+            db.session.add(Inventory(
+                part_id=part.id,
+                aisle=s_aisle, bay=s_bay, shelf=s_shelf, location=s_location,
                 quantity=quantity,
                 is_active=True,
                 received_at=datetime.now()
-            )
-            db.session.add(new_record)
+            ))
     else:
-        # overflow normal - pide ubicacion nueva
-        aisle = request.form.get('aisle')
-        bay = request.form.get('bay')
-        shelf = int(request.form.get('shelf', 0))
-        location = request.form.get('location')
-
-        # Valida que location sea obligatoria
-        if not location or location.strip() == '':
-            flash('Location is required. Please select a location from the grid.', 'error')
-            return redirect(url_for('receiving.index'))
-
-        # overflow siempre es overflow, independientemente del numero de shelf
-        is_active = False
-
-        # valida que el shelf este en el rango de overflow
-        if shelf < 1 or shelf <= config.active_shelves:
-            flash(
-                f'Shelf {shelf} is an active (pick) shelf. '
-                f'Overflow boxes must go to shelves {config.active_shelves + 1}–{config.total_shelves}. '
-                f'Use "Direct to Active" if this box goes straight to the pick shelf.',
-                'error'
-            )
-            return redirect(url_for('receiving.index'))
-        if shelf > config.total_shelves:
-            flash(
-                f'Shelf {shelf} does not exist. This warehouse has {config.total_shelves} shelves total '
-                f'({config.active_shelves} active, {config.total_shelves - config.active_shelves} overflow).',
-                'error'
-            )
-            return redirect(url_for('receiving.index'))
-
-        # Verifica que la ubicación no esté ocupada (por cualquier parte)
-        # Maneja location = None o '' como "sin location"
-        loc_filter = (Inventory.location == location) if location else (
-            or_(Inventory.location == None, Inventory.location == '')
-        )
-
-        conflict = Inventory.query.filter(
-            Inventory.aisle == aisle,
-            Inventory.bay == bay,
-            Inventory.shelf == str(shelf),
-            loc_filter,
-            Inventory.quantity > 0
-        ).first()
-        if conflict:
-            flash(
-                f'This location is already in use by "{conflict.part.name}" '
-                f'({conflict.quantity} units). Please choose a different location.',
-                'error'
-            )
-            return redirect(url_for('receiving.index'))
-
         # Crea nuevo registro (una location solo puede tener UNA caja)
-        new_record = Inventory(
-            part_id=part_id,
-            aisle=aisle,
-            bay=bay,
-            shelf=str(shelf),
-            location=location,
+        db.session.add(Inventory(
+            part_id=part.id,
+            aisle=s_aisle, bay=s_bay, shelf=s_shelf, location=s_location,
             quantity=quantity,
-            is_active=is_active,
+            is_active=False,  # overflow siempre es overflow
             received_at=datetime.now()
-        )
-        db.session.add(new_record)
+        ))
 
     # escribe en el log historico (se purga a los 7 dias)
-    log_aisle = aisle if receiving_type != 'direct' else part.active_aisle
-    log_bay   = bay   if receiving_type != 'direct' else part.active_bay
-    log_shelf = str(shelf) if receiving_type != 'direct' else part.active_shelf
-    log_loc   = location  if receiving_type != 'direct' else part.active_location
     db.session.add(ReceivingLog(
-        part_id=int(part_id),
+        part_id=part.id,
         quantity=quantity,
-        aisle=log_aisle,
-        bay=log_bay,
-        shelf=log_shelf,
-        location=log_loc,
+        aisle=s_aisle,
+        bay=s_bay,
+        shelf=s_shelf,
+        location=s_location,
         is_active=(receiving_type == 'direct'),
         received_by=session.get('user_id'),
     ))

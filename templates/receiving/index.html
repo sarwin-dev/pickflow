@@ -49,8 +49,9 @@
             <label>Part</label>
             <input type="text" id="part-search" name="part_name"
                    placeholder="Type part name (e.g. toe33, Left Panel...)"
-                   autocomplete="off" style="width:100%;" required>
-            <input type="hidden" name="part_id" id="part-id">
+                   autocomplete="off" style="width:100%;" required
+                   value="{{ form.get('part_name', '') }}">
+            <input type="hidden" name="part_id" id="part-id" value="{{ form.get('part_id', '') }}">
             <p style="font-size:11px; color:#999; margin-top:4px;">
                 Select from list or type a new name — it will be created automatically
             </p>
@@ -60,14 +61,15 @@
 
         <div class="form-group">
             <label>Quantity (units in this box)</label>
-            <input type="number" name="quantity" min="1" placeholder="120" required>
+            <input type="number" name="quantity" min="1" placeholder="120" required
+                   value="{{ form.get('quantity', '') }}">
         </div>
 
         <div class="form-group">
             <label>Receiving Type</label>
             <select name="receiving_type" id="receiving_type" onchange="toggleLocation()">
-                <option value="overflow">To Overflow Location</option>
-                <option value="direct">Direct to Active (urgent)</option>
+                <option value="overflow" {% if form.get('receiving_type') != 'direct' %}selected{% endif %}>To Overflow Location</option>
+                <option value="direct" {% if form.get('receiving_type') == 'direct' %}selected{% endif %}>Direct to Active (urgent)</option>
             </select>
             <p style="font-size:12px; color:#999; margin-top:4px;">
                 Use "Direct to Active" when the part goes straight to the picking shelf
@@ -81,21 +83,25 @@
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
                 <div class="form-group">
                     <label>Aisle (1 – {{ config.total_aisles }})</label>
-                    <input type="number" name="aisle" min="1" max="{{ config.total_aisles }}" placeholder="1">
+                    <input type="number" name="aisle" min="1" max="{{ config.total_aisles }}" placeholder="1"
+                           value="{{ form.get('aisle', '') }}">
                 </div>
                 <div class="form-group">
                     <label>Bay (1 – {{ config.total_bays }})</label>
-                    <input type="number" name="bay" min="1" max="{{ config.total_bays }}" placeholder="1">
+                    <input type="number" name="bay" min="1" max="{{ config.total_bays }}" placeholder="1"
+                           value="{{ form.get('bay', '') }}">
                 </div>
                 <div class="form-group">
                     <label id="shelf-label">Overflow Shelf ({{ config.active_shelves + 1 }} – {{ config.total_shelves }})</label>
                     <input type="number" name="shelf" id="shelf-input"
                            min="{{ config.active_shelves + 1 }}" max="{{ config.total_shelves }}"
-                           placeholder="{{ config.active_shelves + 1 }}">
+                           placeholder="{{ config.active_shelves + 1 }}"
+                           value="{{ form.get('shelf', '') }}">
                 </div>
                 <div class="form-group">
                     <label>Location (1 – {{ config.total_locations }})</label>
-                    <input type="number" name="location" min="1" max="{{ config.total_locations }}" placeholder="1">
+                    <input type="number" name="location" min="1" max="{{ config.total_locations }}" placeholder="1"
+                           value="{{ form.get('location', '') }}">
                 </div>
             </div>
             <div id="shelf-note" class="hint-note">
@@ -296,6 +302,9 @@ function toggleLocation() {
         document.querySelector('[name="location"]').value = '';
     }
 }
+
+// al repintar el formulario tras un error, respeta el tipo elegido (oculta/muestra los campos)
+toggleLocation();
 
 // Validación: el usuario debe seleccionar una parte y completar location si es overflow
 function validateFormSubmission() {
